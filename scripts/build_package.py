@@ -42,6 +42,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -54,6 +55,17 @@ VERIFY_SCRIPT = REPO_ROOT / "scripts" / "verify_package.py"
 
 # Keep in lockstep with backend/omweb/agents/catalog/catalog.py.
 MAX_AGENT_JSON_BYTES = 1 * 1024 * 1024
+
+# Source files carry a repository-relative path annotation, and some SVG
+# editors prepend an XML declaration. Neither belongs in the published
+# payload: the registry writes this string verbatim to icons/{id}.svg, and
+# an XML prolog is invalid inside inline HTML SVG.
+_SVG_PREAMBLE_RE = re.compile(r"^(?:\s*(?:<!--[\s\S]*?-->|<\?xml[\s\S]*?\?>))+\s*")
+
+
+def strip_svg_preamble(raw: str) -> str:
+    """Remove leading XML comments and declarations, leaving the <svg> element."""
+    return _SVG_PREAMBLE_RE.sub("", raw.strip()).strip()
 
 
 def serialize(payload: dict[str, Any]) -> bytes:
@@ -79,8 +91,8 @@ def resolve_icon(manifest: dict[str, Any], manifest_path: Path) -> tuple[str, li
         raise ValueError("icon_type='svg' requires a non-empty icon field")
 
     if "<svg" in icon.lower():
-        notes.append("icon already holds inline SVG markup; kept as-is")
-        return icon.strip(), notes
+        notes.append("icon already holds inline SVG markup; preamble stripped")
+        return strip_svg_preamble(icon), notes
 
     # Treat the value as a path relative to the manifest's directory.
     icon_path = (manifest_path.parent / icon).resolve()
@@ -89,11 +101,16 @@ def resolve_icon(manifest: dict[str, Any], manifest_path: Path) -> tuple[str, li
             f"icon references '{icon}' but no such file exists at {icon_path}. "
             f"Create the file or inline the markup directly."
         )
-    markup = icon_path.read_text(encoding="utf-8").strip()
+    markup = strip_svg_preamble(icon_path.read_text(encoding="utf-8"))
     if "<svg" not in markup.lower():
         raise ValueError(
             f"{icon_path.name} does not contain an <svg> tag. "
             f"AgentRegistry._sanitize_svg would reject it and fall back to 'Bot'."
+        )
+    if not markup.lower().startswith("<svg"):
+        raise ValueError(
+            f"{icon_path.name} still carries a preamble before the <svg> element "
+            f"after normalization. The published payload must start with '<svg'."
         )
     notes.append(f"inlined {icon_path.name} ({len(markup)} chars) into the icon field")
     return markup, notes
