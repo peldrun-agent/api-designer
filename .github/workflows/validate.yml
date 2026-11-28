@@ -1,0 +1,219 @@
+# .github/workflows/validate.yml
+# Continuous integration for a single-agent PELDRUN repository.
+#
+# Runs the full publication pipeline without publishing anything:
+#   validate -> build -> verify -> generate entry -> cross-check -> hygiene
+#
+# The byte-hygiene step is deliberately strict. A missing trailing newline
+# or a CRLF line ending changes the artifact bytes, which changes the
+# SHA-256, which breaks every install after the catalog entry is merged.
+
+name: Validate Agent
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: validate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    name: Validate and build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install jsonschema==4.23.0
+
+      - name: Verify required files exist
+        run: |
+          missing=0
+          for f in manifest.json manifest.schema.json icon.svg \
+                   scripts/validate_manifest.py scripts/build_package.py \
+                   scripts/verify_package.py scripts/generate_catalog_entry.py; do
+            if [ ! -f "$f" ]; then
+              echo "::error::required file not found: $f"
+              missing=1
+            fi
+          done
+          exit "$missing"
+
+      - name: Read manifest metadata
+        id: meta
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import sys
+          from pathlib import Path
+
+          manifest = json.loads(Path("manifest.json").read_text(encoding="utf-8"))
+          agent_id = manifest.get("id")
+          version = manifest.get("version")
+          if not agent_id or not version:
+              print("::error::manifest.json must declare id and version")
+              sys.exit(1)
+          artifact = agent_id + "-" + version + ".json"
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as handle:
+              handle.write("agent_id=" + agent_id + "\n")
+              handle.write("version=" + version + "\n")
+              handle.write("artifact=" + artifact + "\n")
+          print("Metadata: " + agent_id + " v" + version + " -> " + artifact)
+          PY
+
+      - name: Validate manifest
+        run: python scripts/validate_manifest.py
+
+      - name: Build and verify package
+        run: python scripts/build_package.py --verify
+
+      # Prove the catalog entry is generatable and internally consistent.
+      # Nothing is published from this workflow; the URL is a projection of
+      # what release.yml will produce for the same version.
+      - name: Generate catalog entry (dry projection)
+        env:
+          REPOSITORY: ${{ github.repository }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          ARTIFACT: ${{ steps.meta.outputs.artifact }}
+        run: |
+          python scripts/generate_catalog_entry.py \
+            --download-url "https://github.com/${REPOSITORY}/releases/download/v${VERSION}/${ARTIFACT}" \
+            --repo "https://github.com/${REPOSITORY}"
+
+      - name: Cross-check entry against artifact
+        env:
+          AGENT_ID: ${{ steps.meta.outputs.agent_id }}
+          ARTIFACT: ${{ steps.meta.outputs.artifact }}
+        run: |
+          python - <<'PY'
+          import hashlib
+          import json
+          import os
+          import sys
+          from pathlib import Path
+
+          artifact = Path("dist") / os.environ["ARTIFACT"]
+          entry_path = Path("dist") / (os.environ["AGENT_ID"] + "-catalog-entry.json")
+          entry = json.loads(entry_path.read_text(encoding="utf-8"))
+          items = entry.get("items") or []
+          if len(items) != 1:
+              print("::error::expected exactly one item, got " + str(len(items)))
+              sys.exit(1)
+          item = items[0]
+          raw = artifact.read_bytes()
+          digest = hashlib.sha256(raw).hexdigest()
+          failures = []
+          if item.get("checksum_sha256") != digest:
+              failures.append("entry checksum does not match the artifact bytes")
+          if not str(item.get("download_url", "")).startswith("https://"):
+              failures.append("download_url must use https://")
+          if "/releases/download/" not in str(item.get("download_url", "")):
+              failures.append("download_url must be a tag-pinned release asset")
+          manifest = json.loads(raw.decode("utf-8"))
+          if manifest.get("id") != item.get("id"):
+              failures.append("entry id diverges from the artifact id")
+          if manifest.get("version") != item.get("version"):
+              failures.append("entry version diverges from the artifact version")
+          if manifest.get("core_color") and item.get("brand_color"):
+              if manifest["core_color"].lower() != item["brand_color"].lower():
+                  failures.append("core_color and brand_color differ")
+          for field in ("installable", "installability_reason"):
+              if field in item:
+                  failures.append(field + " is backend-computed and must not be authored")
+          for message in failures:
+              print("::error::" + message)
+          if failures:
+              sys.exit(1)
+          print("OK: entry consistent with artifact, sha256=" + digest[:16])
+          PY
+
+      # Rebuild must be byte-identical. Any drift means the published
+      # checksum would not survive a rebuild on another machine.
+      - name: Verify build determinism
+        env:
+          ARTIFACT: ${{ steps.meta.outputs.artifact }}
+        run: |
+          python - <<'PY'
+          import hashlib
+          import os
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          artifact = Path("dist") / os.environ["ARTIFACT"]
+          before = artifact.read_bytes()
+          result = subprocess.run([sys.executable, "scripts/build_package.py"], check=False)
+          if result.returncode != 0:
+              print("::error::rebuild failed")
+              sys.exit(1)
+          after = artifact.read_bytes()
+          if before != after:
+              print("::error::rebuild produced different bytes; the checksum is not reproducible")
+              print("before=" + hashlib.sha256(before).hexdigest())
+              print("after=" + hashlib.sha256(after).hexdigest())
+              sys.exit(1)
+          print("OK: rebuild is byte-identical")
+          PY
+
+      - name: Enforce LF endings and trailing newline
+        run: |
+          python - <<'PY'
+          import sys
+          from pathlib import Path
+
+          targets = [Path("manifest.json"), Path("manifest.schema.json"), Path("icon.svg")]
+          targets += sorted(Path("scripts").glob("*.py"))
+          targets += sorted(Path(".github/workflows").glob("*.yml"))
+          targets += sorted(Path(".").glob("*.md"))
+          failures = []
+          for path in targets:
+              if not path.is_file():
+                  continue
+              raw = path.read_bytes()
+              if b"\r\n" in raw:
+                  failures.append(str(path) + ": contains CRLF line endings")
+              if raw and not raw.endswith(b"\n"):
+                  failures.append(str(path) + ": missing trailing newline")
+          for message in failures:
+              print("::error::" + message)
+          if failures:
+              sys.exit(1)
+          print("OK: LF endings and trailing newlines enforced")
+          PY
+
+      - name: Write run summary
+        if: always()
+        env:
+          AGENT_ID: ${{ steps.meta.outputs.agent_id }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          ARTIFACT: ${{ steps.meta.outputs.artifact }}
+        run: |
+          {
+            echo "## Agent validation"
+            echo ""
+            echo "- Agent: \`${AGENT_ID:-unknown}\`"
+            echo "- Version: \`${VERSION:-unknown}\`"
+            echo "- Artifact: \`${ARTIFACT:-unknown}\`"
+            echo ""
+            echo "Release with: \`git tag -a v${VERSION:-X.Y.Z} -m 'Release' && git push origin v${VERSION:-X.Y.Z}\`"
+          } >> "$GITHUB_STEP_SUMMARY"

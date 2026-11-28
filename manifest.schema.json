@@ -1,0 +1,340 @@
+{
+  "$comment": "manifest.schema.json",
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://github.com/peldrun-agents/api_designer/blob/main/manifest.schema.json",
+  "title": "PELDRUN Agent Manifest",
+  "description": "JSON Schema for a PELDRUN agent manifest. Mirrors the runtime contract enforced by backend/omweb/agents/registry.py and backend/omweb/agents/catalog/catalog.py.",
+  "type": "object",
+  "required": ["id", "name", "description", "system_prompt", "tools", "version"],
+  "additionalProperties": true,
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]{2,63}$",
+      "description": "Canonical agent identifier. Lowercase, 3-64 chars, snake_case or kebab-case. Must not collide with built-in agents (peldrun, code_architect, deep_researcher, data_scientist) or canonical aliases (coder, researcher, analyst)."
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 120,
+      "description": "Human-readable agent name displayed in the Store UI."
+    },
+    "role": {
+      "type": ["string", "null"],
+      "maxLength": 120,
+      "description": "Persona role title (e.g. 'Senior API Architect')."
+    },
+    "icon": {
+      "type": ["string", "null"],
+      "description": "Icon reference. When icon_type='name': a Lucide icon name. When icon_type='svg': either a repository-relative .svg filename (resolved and inlined by build_package.py) or inline <svg> markup. After install the registry rewrites this to icons/{id}.svg."
+    },
+    "icon_type": {
+      "type": "string",
+      "enum": ["name", "svg"],
+      "default": "name",
+      "description": "How to interpret the icon field. Removed by install_catalog_agent after extraction."
+    },
+    "core_color": {
+      "type": ["string", "null"],
+      "pattern": "^#[0-9A-Fa-f]{6}$",
+      "description": "Primary brand color as 6-digit hex (e.g. '#0F766E'). Rendered as the agent card's left-border accent."
+    },
+    "description": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 500,
+      "description": "One-line summary shown on the agent card."
+    },
+    "short_description": {
+      "type": ["string", "null"],
+      "minLength": 1,
+      "maxLength": 200,
+      "description": "Shorter variant for compact UI contexts."
+    },
+    "store_description": {
+      "type": ["string", "null"],
+      "minLength": 1,
+      "maxLength": 1000,
+      "description": "Extended description shown in the Store detail view."
+    },
+    "tags": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 32
+      },
+      "maxItems": 20,
+      "uniqueItems": true,
+      "description": "Free-form tags for filtering in the Store UI."
+    },
+    "capabilities": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": ["file-editing", "python", "shell", "web-search", "http-fetch", "source-control", "human-in-the-loop", "browser-interactive"]
+      },
+      "uniqueItems": true,
+      "description": "High-level capability flags for UI grouping. Does not affect runtime behavior."
+    },
+    "system_prompt": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 10000,
+      "description": "The agent's core instruction set. Required by install_catalog_agent and list_agents (defense in depth: agents without a non-empty system_prompt are silently dropped)."
+    },
+    "tools": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64
+      },
+      "uniqueItems": true,
+      "description": "List of tool identifiers available to this agent. Must NOT include 'mcp' (pseudo-tool stripped by _merge_mcp_state_for_agent to avoid 'not in store' warnings)."
+    },
+    "skills": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64
+      },
+      "uniqueItems": true,
+      "default": [],
+      "description": "List of skill identifiers assigned to this agent at baseline. Editable by default unless settings.skills_editable is explicitly false."
+    },
+    "mcp_servers": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true,
+      "default": [],
+      "description": "List of MCP server identifiers. Merged with user overrides via effective_mcp_servers at runtime."
+    },
+    "max_steps": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 500,
+      "default": 30,
+      "description": "Upper bound on reasoning steps per task run."
+    },
+    "is_builtin": {
+      "type": "boolean",
+      "default": false,
+      "description": "System agents set this to true. Catalog-installed agents are forced to false by install_catalog_agent."
+    },
+    "read_only": {
+      "type": "boolean",
+      "default": false,
+      "description": "When true, the agent manifest cannot be edited via the Store UI."
+    },
+    "status": {
+      "type": "string",
+      "enum": ["active", "disabled", "deprecated"],
+      "default": "active",
+      "description": "Lifecycle status. Toggled via AgentRegistry.toggle_agent_status."
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?$",
+      "description": "Semantic version (semver) of the agent manifest."
+    },
+    "release_date": {
+      "type": ["string", "null"],
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+      "description": "ISO-8601 date of the release (YYYY-MM-DD)."
+    },
+    "stability": {
+      "type": "string",
+      "enum": ["experimental", "beta", "stable", "deprecated"],
+      "default": "stable",
+      "description": "Lifecycle stability tier. Deprecated items still render but warn."
+    },
+    "min_app_version": {
+      "type": ["string", "null"],
+      "pattern": "^\\d+\\.\\d+\\.\\d+$",
+      "description": "Minimum PELDRUN app version required to run this agent."
+    },
+    "author": {
+      "type": "object",
+      "required": ["name"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "url": {
+          "type": ["string", "null"],
+          "format": "uri"
+        },
+        "email": {
+          "type": ["string", "null"]
+        }
+      },
+      "description": "Publisher metadata."
+    },
+    "publisher_id": {
+      "type": ["string", "null"],
+      "maxLength": 64,
+      "description": "Reverse-DNS publisher identifier (e.g. 'org.peldrun.official')."
+    },
+    "trust": {
+      "type": "string",
+      "enum": ["verified", "community", "unverified"],
+      "default": "community",
+      "description": "Publisher trust tier. Verified renders a shield badge."
+    },
+    "license": {
+      "type": ["string", "null"],
+      "maxLength": 80,
+      "description": "SPDX identifier (e.g. 'MIT', 'Apache-2.0')."
+    },
+    "license_url": {
+      "type": ["string", "null"],
+      "format": "uri",
+      "description": "URL to the full license text."
+    },
+    "homepage": {
+      "type": ["string", "null"],
+      "format": "uri",
+      "description": "Project homepage URL."
+    },
+    "docs_url": {
+      "type": ["string", "null"],
+      "format": "uri",
+      "description": "Documentation URL."
+    },
+    "changelog_url": {
+      "type": ["string", "null"],
+      "format": "uri",
+      "description": "Changelog URL."
+    },
+    "created_at": {
+      "type": ["string", "null"],
+      "format": "date-time",
+      "description": "ISO-8601 timestamp of the agent's creation."
+    },
+    "settings": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": true
+        },
+        "tools_editable": {
+          "type": "boolean",
+          "default": false,
+          "description": "When false, user tool overrides (disabled_tools/extra_tools) are ignored. Defaults to false to protect built-in agents."
+        },
+        "skills_editable": {
+          "type": "boolean",
+          "default": true,
+          "description": "When false, user skill overrides are ignored. Defaults to true because skills are instructional-only."
+        },
+        "schema": {
+          "type": "object",
+          "required": ["type", "properties"],
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": ["object"]
+            },
+            "properties": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "object",
+                "required": ["type"],
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": ["string", "integer", "number", "boolean"]
+                  },
+                  "title": { "type": "string" },
+                  "description": { "type": "string" },
+                  "minimum": { "type": "number" },
+                  "maximum": { "type": "number" },
+                  "default": {}
+                }
+              }
+            },
+            "additionalProperties": {
+              "type": "boolean"
+            },
+            "required": {
+              "type": "array",
+              "items": { "type": "string" }
+            }
+          }
+        },
+        "required": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "parameters": {
+      "type": "object",
+      "required": ["type", "properties"],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": ["object"]
+        },
+        "properties": {
+          "type": "object"
+        },
+        "required": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      },
+      "description": "JSON Schema for the agent's input parameters."
+    },
+    "examples": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["input"],
+        "properties": {
+          "input": {
+            "type": "object"
+          },
+          "output_preview": {
+            "type": "string",
+            "maxLength": 500
+          }
+        }
+      },
+      "maxItems": 10,
+      "description": "Example prompts with expected output previews."
+    },
+    "usage_notes": {
+      "type": ["string", "null"],
+      "maxLength": 1000,
+      "description": "Usage guidelines and best practices."
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": { "icon_type": { "const": "svg" } },
+        "required": ["icon_type"]
+      },
+      "then": {
+        "properties": {
+          "icon": {
+            "type": "string",
+            "pattern": "(<svg|\\.svg$)",
+            "description": "Inline SVG markup, or a .svg filename that build_package.py resolves."
+          }
+        }
+      }
+    }
+  ]
+}

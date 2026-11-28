@@ -1,0 +1,11 @@
+<!-- peldrun-agents/api_designer/icon.svg -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
+     stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+  <rect x="4" y="3" width="16" height="18" rx="2"/>
+  <path d="M9 8h6"/>
+  <path d="M9 12h6"/>
+  <path d="M9 16h4"/>
+  <circle cx="6" cy="8"  r="0.5" fill="currentColor" stroke="none"/>
+  <circle cx="6" cy="12" r="0.5" fill="currentColor" stroke="none"/>
+  <circle cx="6" cy="16" r="0.5" fill="currentColor" stroke="none"/>
+</svg>

@@ -1,0 +1,37 @@
+# .gitattributes
+# Normalize every text file to LF inside the repository, regardless of the
+# contributor's platform or editor. This is not cosmetic: the published
+# SHA-256 is computed over exact bytes, so a CRLF conversion on checkout
+# would break every install after the catalog entry is merged.
+
+* text=auto eol=lf
+
+# Explicit rules for the files CI inspects byte-by-byte.
+*.py   text eol=lf
+*.json text eol=lf
+*.yml  text eol=lf
+*.yaml text eol=lf
+*.md   text eol=lf
+*.svg  text eol=lf
+*.txt  text eol=lf
+
+# Shell scripts must never acquire CRLF, even on a Windows checkout.
+*.sh text eol=lf
+
+# Windows batch files are the one exception that requires CRLF.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Binary assets are never normalized or diffed as text.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.pdf binary
+*.zip binary
+*.woff binary
+*.woff2 binary
+
+# Collapse generated noise in pull request diffs.
+dist/** linguist-generated=true

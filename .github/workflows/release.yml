@@ -1,0 +1,226 @@
+# .github/workflows/release.yml
+# Release automation for a single-agent PELDRUN repository.
+#
+# Triggered when a tag matching v<major>.<minor>.<patch> is pushed:
+#   git tag -a v1.0.0 -m "Release v1.0.0" && git push origin v1.0.0
+#
+# Steps:
+#   1. Verify the tag version matches manifest.json
+#   2. Validate the authored manifest
+#   3. Build the publishable JSON artifact (icon inlined, deterministic bytes)
+#   4. Rehearse every install-time check against the artifact
+#   5. Generate the catalog entry with the artifact SHA-256
+#   6. Create a GitHub Release carrying BOTH assets
+#
+# Security:
+#   The catalog entry carries the SHA-256 of the exact released bytes.
+#   AgentCatalog._download_json recomputes it and aborts on mismatch before
+#   anything reaches disk. Release assets are immutable; branch URLs are not,
+#   which is why download_url is always tag-pinned.
+
+name: Release Agent
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build and release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install jsonschema==4.23.0
+
+      - name: Verify required files exist
+        run: |
+          missing=0
+          for f in manifest.json manifest.schema.json icon.svg \
+                   scripts/validate_manifest.py scripts/build_package.py \
+                   scripts/verify_package.py scripts/generate_catalog_entry.py; do
+            if [ ! -f "$f" ]; then
+              echo "::error::required file not found: $f"
+              missing=1
+            fi
+          done
+          exit "$missing"
+
+      # The tag is read from the environment, never interpolated into the
+      # shell command line, so a crafted tag name cannot inject commands.
+      - name: Parse tag and verify version
+        id: meta
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import re
+          import sys
+          from pathlib import Path
+
+          tag = os.environ["REF_NAME"]
+          pattern = r"v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)"
+          match = re.fullmatch(pattern, tag)
+          if not match:
+              print(f"::error::tag {tag!r} does not match v<major>.<minor>.<patch>")
+              sys.exit(1)
+          version = match.group(1)
+
+          manifest = json.loads(Path("manifest.json").read_text(encoding="utf-8"))
+          agent_id = manifest.get("id")
+          declared = manifest.get("version")
+          if not agent_id or not declared:
+              print("::error::manifest.json must declare id and version")
+              sys.exit(1)
+          if declared != version:
+              print(f"::error::version mismatch: manifest has {declared!r} but tag is {version!r}")
+              print("::error::Run scripts/update_version.py, commit, then re-tag.")
+              sys.exit(1)
+
+          artifact = agent_id + "-" + version + ".json"
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as handle:
+              handle.write("agent_id=" + agent_id + "\n")
+              handle.write("version=" + version + "\n")
+              handle.write("artifact=" + artifact + "\n")
+          print("Verified: " + agent_id + " v" + version + " -> " + artifact)
+          PY
+
+      - name: Validate manifest
+        run: python scripts/validate_manifest.py
+
+      - name: Build and verify package
+        run: python scripts/build_package.py --verify
+
+      - name: Generate catalog entry
+        id: catalog
+        env:
+          REPOSITORY: ${{ github.repository }}
+          REF_NAME: ${{ github.ref_name }}
+          ARTIFACT: ${{ steps.meta.outputs.artifact }}
+          AGENT_ID: ${{ steps.meta.outputs.agent_id }}
+        run: |
+          python scripts/generate_catalog_entry.py \
+            --download-url "https://github.com/${REPOSITORY}/releases/download/${REF_NAME}/${ARTIFACT}" \
+            --repo "https://github.com/${REPOSITORY}"
+          echo "entry=dist/${AGENT_ID}-catalog-entry.json" >> "$GITHUB_OUTPUT"
+
+      # Guard the supply chain: the entry checksum must equal the digest of
+      # the artifact being attached, and the URL must be tag-pinned.
+      - name: Cross-check entry against artifact
+        env:
+          ENTRY: ${{ steps.catalog.outputs.entry }}
+          ARTIFACT: ${{ steps.meta.outputs.artifact }}
+        run: |
+          python - <<'PY'
+          import hashlib
+          import json
+          import os
+          import sys
+          from pathlib import Path
+
+          artifact = Path("dist") / os.environ["ARTIFACT"]
+          entry = json.loads(Path(os.environ["ENTRY"]).read_text(encoding="utf-8"))
+          items = entry.get("items") or []
+          if len(items) != 1:
+              print("::error::expected exactly one item, got " + str(len(items)))
+              sys.exit(1)
+          item = items[0]
+          digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
+          if item["checksum_sha256"] != digest:
+              print("::error::entry checksum does not match the artifact bytes")
+              sys.exit(1)
+          if not item["download_url"].startswith("https://"):
+              print("::error::download_url must use https://")
+              sys.exit(1)
+          if "/releases/download/" not in item["download_url"]:
+              print("::error::download_url must be a tag-pinned release asset")
+              sys.exit(1)
+          manifest = json.loads(artifact.read_text(encoding="utf-8"))
+          if manifest["id"] != item["id"] or manifest["version"] != item["version"]:
+              print("::error::entry id/version diverge from the artifact")
+              sys.exit(1)
+          print("OK: entry verified against " + artifact.name + " sha256=" + digest[:16])
+          PY
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/${{ steps.meta.outputs.artifact }}
+            ${{ steps.catalog.outputs.entry }}
+          generate_release_notes: true
+          name: "${{ steps.meta.outputs.agent_id }} v${{ steps.meta.outputs.version }}"
+          body: |
+            ## PELDRUN Agent Release
+
+            **Agent:** `${{ steps.meta.outputs.agent_id }}`
+            **Version:** `${{ steps.meta.outputs.version }}`
+
+            ### Assets
+
+            | File | Purpose |
+            | --- | --- |
+            | `${{ steps.meta.outputs.artifact }}` | The agent manifest PELDRUN downloads and installs. |
+            | `${{ steps.meta.outputs.agent_id }}-catalog-entry.json` | Catalog document consumed by the `peldrun-agents-catalog` import workflow. |
+
+            ### Publish to the catalog
+
+            Run **Actions -> Import Agent to Catalog** in `peldrunai/peldrun-agents-catalog`
+            with `entry_url` set to:
+
+            `https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/${{ steps.meta.outputs.agent_id }}-catalog-entry.json`
+
+            ### Verification
+
+            The catalog entry carries the SHA-256 of the exact bytes of
+            `${{ steps.meta.outputs.artifact }}`. PELDRUN recomputes it during
+            download and aborts on mismatch before writing anything to disk.
+
+            An agent package is a single JSON manifest, not a ZIP archive.
+            Do not re-serialize or reformat the asset: any byte change breaks
+            the checksum.
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Release summary
+        if: success()
+        env:
+          AGENT_ID: ${{ steps.meta.outputs.agent_id }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          ARTIFACT: ${{ steps.meta.outputs.artifact }}
+          ENTRY: ${{ steps.catalog.outputs.entry }}
+        run: |
+          {
+            echo "## Release published"
+            echo ""
+            echo "- Agent: \`$AGENT_ID\`"
+            echo "- Version: \`$VERSION\`"
+            echo "- Tag: \`${{ github.ref_name }}\`"
+            echo ""
+            echo "### Artifacts"
+            echo "- \`dist/$ARTIFACT\`"
+            echo "- \`$ENTRY\`"
+          } >> "$GITHUB_STEP_SUMMARY"
